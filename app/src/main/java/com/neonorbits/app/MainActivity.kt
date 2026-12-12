@@ -41,26 +41,33 @@ class MainActivity : Activity() {
         fun px(v: Float) = (v * dp).roundToInt()
         val prefs = getSharedPreferences("neon_orbits", MODE_PRIVATE)
 
-        orbits = OrbitView(this).apply { neon = prefs.getFloat("neon", 1f).toDouble() }
+        orbits = OrbitView(this).apply {
+            neon = prefs.getFloat("neon", 1f).toDouble()
+            bodyCount = prefs.getInt("bodies", 4)
+        }
         val root = FrameLayout(this)
         root.addView(orbits, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
 
-        // ---- Neon panel: label + slider (0..200 %) -----------------------------
-        val label = TextView(this).apply {
+        // ---- Settings panel: neon (0..200 %) and body count (2..11) -------------
+        fun makeLabel() = TextView(this).apply {
             setTextColor(Color.argb(210, 220, 210, 255))
             textSize = 13f
             typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
             letterSpacing = 0.04f
             setPadding(px(6f), 0, 0, px(2f))
         }
+        fun SeekBar.neonTint() {
+            progressTintList = ColorStateList.valueOf(Color.rgb(0, 225, 255))
+            progressBackgroundTintList = ColorStateList.valueOf(Color.argb(90, 200, 190, 255))
+            thumbTintList = ColorStateList.valueOf(Color.rgb(255, 163, 245))
+        }
+        val label = makeLabel()
         fun setLabel(p: Int) { label.text = "Neon  $p%" }
 
         val seek = SeekBar(this).apply {
             max = 200
             progress = (orbits.neon * 100).roundToInt()
-            progressTintList = ColorStateList.valueOf(Color.rgb(0, 225, 255))
-            progressBackgroundTintList = ColorStateList.valueOf(Color.argb(90, 200, 190, 255))
-            thumbTintList = ColorStateList.valueOf(Color.rgb(255, 163, 245))
+            neonTint()
             contentDescription = "Neon intensity"
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar, p: Int, fromUser: Boolean) {
@@ -76,6 +83,28 @@ class MainActivity : Activity() {
         }
         setLabel(seek.progress)
 
+        val minB = Simulation.MIN_BODIES
+        val countLabel = makeLabel().apply { setPadding(px(6f), px(10f), 0, px(2f)) }
+        fun setCountLabel(n: Int) { countLabel.text = "Bodies  $n" }
+        val countSeek = SeekBar(this).apply {
+            max = Simulation.MAX_BODIES - minB
+            progress = orbits.bodyCount - minB
+            neonTint()
+            contentDescription = "Number of bodies"
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar, p: Int, fromUser: Boolean) {
+                    orbits.bodyCount = p + minB             // restarts the sim live as you drag
+                    setCountLabel(p + minB)
+                }
+                override fun onStartTrackingTouch(sb: SeekBar) { handler.removeCallbacks(autoHide) }
+                override fun onStopTrackingTouch(sb: SeekBar) {
+                    prefs.edit().putInt("bodies", sb.progress + minB).apply()
+                    scheduleHide()
+                }
+            })
+        }
+        setCountLabel(orbits.bodyCount)
+
         panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(px(14f), px(12f), px(14f), px(10f))
@@ -86,6 +115,8 @@ class MainActivity : Activity() {
             }
             addView(label)
             addView(seek, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(countLabel)
+            addView(countSeek, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             visibility = View.GONE
             isClickable = true                      // don't let taps fall through and scatter
         }
@@ -103,7 +134,7 @@ class MainActivity : Activity() {
                 setColor(Color.argb(110, 10, 8, 24))
                 setStroke(px(1f), Color.argb(110, 0, 225, 255))
             }
-            contentDescription = "Adjust neon"
+            contentDescription = "Settings"
             setOnClickListener { showPanel(panel.visibility != View.VISIBLE) }
         }
         root.addView(button, FrameLayout.LayoutParams(px(46f), px(46f), Gravity.BOTTOM or Gravity.END)

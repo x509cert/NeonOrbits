@@ -1,6 +1,8 @@
 # Neon Orbits (Android)
 
-Native Kotlin port of the neon four-body gravity sim (double-binary start, intruder/collision/rebirth).
+Native Kotlin port of the neon gravity sim (2–11 bodies, double-binary start at 4, intruder/collision/rebirth).
+The ✦ button opens sliders for neon intensity (0–200%) and body count (2–11); both persist. 5+ bodies get a weak
+harmonic halo toward the centre of mass so big clusters stay framed instead of flinging bodies off-screen.
 No AndroidX dependencies: plain Activity + custom View, minSdk 26 (Android 8.0), target 35.
 
 ## Install (no Android Studio)

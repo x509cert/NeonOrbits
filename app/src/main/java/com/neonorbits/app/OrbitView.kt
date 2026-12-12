@@ -51,6 +51,8 @@ class OrbitView(context: Context) : View(context) {
     private var scale = 1.0
     private var ox = 0.0
     private var oy = 0.0
+    private var camX = 0.0                 // camera follows the cluster's centre of mass
+    private var camY = 0.0
     private var time = 0.0
     private var running = false
     private var lastNs = 0L
@@ -91,6 +93,11 @@ class OrbitView(context: Context) : View(context) {
     /** Neon intensity, 0 (bare dots) .. 1 (original look) .. 2 (overdriven). */
     var neon = 1.0
         set(v) { field = v.coerceIn(0.0, 2.0); applyNeon() }
+
+    /** Number of bodies, 2..11. Changing it restarts the simulation. */
+    var bodyCount: Int
+        get() = sim.count
+        set(v) { sim.count = v }
 
     /** Called on tap before scattering; return true to swallow the tap. */
     var onTap: (() -> Boolean)? = null
@@ -178,7 +185,10 @@ class OrbitView(context: Context) : View(context) {
         if (running) sim.update(secs, speed)
 
         val frames = secs * 60.0
-        scale += (min(w, h) * 0.36 / sim.extent() - scale) * (1 - 0.965.pow(frames))
+        val ease = 1 - 0.965.pow(frames)
+        scale += (min(w, h) * 0.36 / sim.extent() - scale) * ease
+        camX += (sim.comX - camX) * ease
+        camY += (sim.comY - camY) * ease
         val sh = sim.shake
         ox = (Random.nextDouble() - 0.5) * 14 * dp * sh
         oy = (Random.nextDouble() - 0.5) * 14 * dp * sh
@@ -194,8 +204,8 @@ class OrbitView(context: Context) : View(context) {
         if (running) postInvalidateOnAnimation()
     }
 
-    private fun sx(x: Double) = (w / 2.0 + ox + x * scale).toFloat()
-    private fun sy(y: Double) = (h / 2.0 + oy + y * scale).toFloat()
+    private fun sx(x: Double) = (w / 2.0 + ox + (x - camX) * scale).toFloat()
+    private fun sy(y: Double) = (h / 2.0 + oy + (y - camY) * scale).toFloat()
 
     private fun drawSky(c: Canvas) {
         c.drawColor(bg)

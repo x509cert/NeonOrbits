@@ -43,6 +43,7 @@ class Body(
     var m = 1.0
     var flare = 0.0
     var intruder = false
+    val core get() = !intruder
     var ax = 0.0
     var ay = 0.0
     val trail = Trail(trailCap)
@@ -58,8 +59,8 @@ class Ring(val x: Double, val y: Double, var r: Double, var life: Double)
 private class Init(val x: Double, val y: Double, val vx: Double, val vy: Double)
 
 /**
- * Four-body gravity with the intruder / collision / rebirth mechanic.
- * Direct port of the JS version: velocity Verlet, G = 1, softened gravity.
+ * N-body (2..11) gravity with the intruder / collision / rebirth mechanic.
+ * Port of the JS version: velocity Verlet, G = 1, softened gravity.
  */
 class Simulation {
     companion object {
@@ -80,7 +81,15 @@ class Simulation {
             Tint(0xFFD0FF8A.toInt(), 140, 255, 60),  // acid lime
             Tint(0xFFC9B0FF.toInt(), 150, 80, 255),  // ultraviolet
             Tint(0xFFFFB0A0.toInt(), 255, 90, 60),   // ember
+            Tint(0xFFA8FFE4.toInt(), 30, 255, 180),  // mint
+            Tint(0xFFA9C8FF.toInt(), 50, 130, 255),  // azure
+            Tint(0xFFFFA8C4.toInt(), 255, 50, 120),  // rose
+            Tint(0xFFF4FFA0.toInt(), 225, 255, 40),  // citrine
+            Tint(0xFFE6EEFF.toInt(), 190, 210, 255), // pearl
         )
+        const val HALO = 0.4
+        const val MIN_BODIES = 2
+        const val MAX_BODIES = 11
         val INTRUDER = Tint(0xFFFFFFFF.toInt(), 255, 240, 220)
     }
 
@@ -99,20 +108,37 @@ class Simulation {
     private var paletteIdx = 0
     private var physAcc = 0.0
 
+    /** Centre of mass of the core bodies (the camera follows this). */
+    var comX = 0.0
+        private set
+    var comY = 0.0
+        private set
+
+    /** Number of (non-intruder) bodies, MIN_BODIES..MAX_BODIES. Changing it restarts the sim. */
+    var count = 4
+        set(v) {
+            val c = v.coerceIn(MIN_BODIES, MAX_BODIES)
+            if (c != field) { field = c; reset() }
+        }
+
     init { reset() }
 
     // ---- Public API --------------------------------------------------------
 
-    /** Default start: two tight binaries orbiting each other. */
-    fun reset() = spawn(doubleBinary())
+    /** Default start: two tight binaries for 4 bodies, one binary for 2, else a random cluster. */
+    fun reset() = spawn(when (count) {
+        4 -> doubleBinary()
+        2 -> singleBinary()
+        else -> randomCluster(count)
+    })
 
     /** Tap: random chaotic cluster. */
-    fun scatter() = spawn(randomCluster())
+    fun scatter() = spawn(randomCluster(count))
 
-    /** Largest |x| or |y| among normal bodies (used for auto-zoom). */
+    /** Largest |dx| or |dy| of a core body from the centre of mass (used for auto-zoom). */
     fun extent(): Double {
         var e = 0.25
-        for (b in bodies) if (!b.intruder) e = max(e, max(abs(b.x), abs(b.y)))
+        for (b in bodies) if (b.core) e = max(e, max(abs(b.x - comX), abs(b.y - comY)))
         return e
     }
 
@@ -131,6 +157,7 @@ class Simulation {
         physAcc -= n
         repeat(n) { step(DT) }
 
+        updateCom()
         updateBonds(secs)
 
         val frames = secs * 60.0                 // keep per-frame decays fps-independent
@@ -157,7 +184,7 @@ class Simulation {
         for (rg in rings) { rg.r += 2.4 * secs; rg.life -= 0.7 * secs }
         rings.removeAll { it.life <= 0 }
 
-        if (extent() > 7) reset()                // everything flew apart
+        if (extent() > (if (haloK > 0) 20.0 else 7.0)) reset()   // everything flew apart
     }
 
     // ---- Setup -------------------------------------------------------------
@@ -179,18 +206,31 @@ class Simulation {
         )
     }
 
-    private fun randomCluster(): List<Init> {
+    private fun singleBinary(): List<Init> {
+        val s = 0.35; val v = sqrt(1.0 / (4 * s)) * 0.85      // slightly eccentric
+        return listOf(Init(-s, 0.0, 0.0, -v), Init(s, 0.0, 0.0, v))
+    }
+
+    /**
+     * Chaotic but bound cluster of [n] bodies. Speeds are a fraction of the circular-orbit
+     * speed of an n-body ring (v² = Σ 1/sin(πk/n) / 4r), so 2..11 bodies all behave alike;
+     * for n = 4 this matches the original 0.4–0.7 range.
+     */
+    private fun randomCluster(n: Int): List<Init> {
+        var ring = 0.0
+        for (k in 1 until n) ring += 1.0 / sin(Math.PI * k / n)
+        val spread = sqrt(n / 4.0)
         val raw = ArrayList<DoubleArray>()
         var px = 0.0; var py = 0.0
-        for (i in 0 until 4) {
-            val a = (i / 4.0) * Math.PI * 2 + Random.nextDouble() * 0.8
-            val r = 0.5 + Random.nextDouble() * 0.7
-            val sp = 0.4 + Random.nextDouble() * 0.3
+        for (i in 0 until n) {
+            val a = (i.toDouble() / n) * Math.PI * 2 + Random.nextDouble() * (3.2 / n)
+            val r = (0.5 + Random.nextDouble() * 0.7) * spread
+            val sp = sqrt(ring / (4 * r)) * (0.42 + Random.nextDouble() * 0.25)
             val t = a + Math.PI / 2 + (Random.nextDouble() - 0.5) * 0.8
             val o = doubleArrayOf(cos(a) * r, sin(a) * r, cos(t) * sp, sin(t) * sp)
             px += o[2]; py += o[3]; raw.add(o)
         }
-        return raw.map { Init(it[0], it[1], it[2] - px / 4, it[3] - py / 4) } // zero net momentum
+        return raw.map { Init(it[0], it[1], it[2] - px / n, it[3] - py / n) } // zero net momentum
     }
 
     private fun spawn(init: List<Init>) {
@@ -199,13 +239,30 @@ class Simulation {
         init.forEach { bodies.add(makeBody(it)) }
         particles.clear(); rings.clear()
         intruder = null; pairTimers.clear(); cooldown = 1.5
-        computeAccel()
+        val r0 = 0.85 * sqrt(count / 4.0)
+        haloK = if (count >= 5) HALO * count / (r0 * r0 * r0) else 0.0
+        computeAccel(); updateCom()
     }
 
     // ---- Physics -----------------------------------------------------------
 
+    /**
+     * Weak harmonic 'halo' toward the centre of mass for 5+ bodies. Big clusters otherwise
+     * form a hard binary and fling everything else into huge orbits, so the view zooms out
+     * to nothing. 2–4 bodies keep the original pure gravity.
+     */
+    private var haloK = 0.0
+
     private fun computeAccel() {
         for (b in bodies) { b.ax = 0.0; b.ay = 0.0 }
+        if (haloK > 0) {
+            var mx = 0.0; var my = 0.0; var m = 0.0
+            for (b in bodies) if (b.core) { mx += b.x * b.m; my += b.y * b.m; m += b.m }
+            if (m > 0) {
+                val cx = mx / m; val cy = my / m
+                for (b in bodies) if (b.core) { b.ax -= haloK * (b.x - cx); b.ay -= haloK * (b.y - cy) }
+            }
+        }
         val n = bodies.size
         for (i in 0 until n) for (j in i + 1 until n) {
             val bi = bodies[i]; val bj = bodies[j]
@@ -226,6 +283,14 @@ class Simulation {
         for (b in bodies) { b.vx += 0.5 * b.ax * dt; b.vy += 0.5 * b.ay * dt }
     }
 
+    // ---- Centre of mass -----------------------------------------------------
+
+    private fun updateCom() {
+        var mx = 0.0; var my = 0.0; var m = 0.0
+        for (b in bodies) if (b.core) { mx += b.x * b.m; my += b.y * b.m; m += b.m }
+        if (m > 0) { comX = mx / m; comY = my / m }
+    }
+
     // ---- Intruder & collision ---------------------------------------------
 
     private fun key(a: Body, b: Body): Long {
@@ -239,7 +304,7 @@ class Simulation {
         var bestA: Body? = null; var bestB: Body? = null; var bestT = 0.0
         for (i in bodies.indices) for (j in i + 1 until bodies.size) {
             val a = bodies[i]; val b = bodies[j]
-            if (a.intruder || b.intruder) continue
+            if (!a.core || !b.core) continue
             val k = key(a, b); seen.add(k)
             val d = hypot(a.x - b.x, a.y - b.y)
             val t = if (d < BOND_R) (pairTimers[k] ?: 0.0) + secs else 0.0
@@ -257,11 +322,10 @@ class Simulation {
     private fun launchIntruder(a: Body, b: Body) {
         val cx = (a.x + b.x) / 2; val cy = (a.y + b.y) / 2
         val cvx = (a.vx + b.vx) / 2; val cvy = (a.vy + b.vy) / 2
-        var ext = 0.5
-        for (o in bodies) ext = max(ext, max(abs(o.x), abs(o.y)))
+        val ext = max(0.5, extent())
         val r = ext * 2.2 + 1.5
         val ang = Random.nextDouble() * Math.PI * 2
-        val sx = cos(ang) * r; val sy = sin(ang) * r
+        val sx = comX + cos(ang) * r; val sy = comY + sin(ang) * r
         val speed = 3.2; val tof = r / speed               // lead the target
         val tx = cx + cvx * tof; val ty = cy + cvy * tof
         val dx = tx - sx; val dy = ty - sy; val l = hypot(dx, dy)
@@ -274,17 +338,17 @@ class Simulation {
 
     private fun checkImpact() {
         val intr = intruder ?: return
-        val hit = bodies.firstOrNull { !it.intruder && hypot(it.x - intr.x, it.y - intr.y) < HIT_R }
+        val hit = bodies.firstOrNull { it.core && hypot(it.x - intr.x, it.y - intr.y) < HIT_R }
         if (hit == null) {
             // Missed everything: let it go once it's well past where it came from.
-            if (hypot(intr.x, intr.y) > max(12.0, intruderLaunchR * 1.3)) {
+            if (hypot(intr.x - comX, intr.y - comY) > max(12.0, intruderLaunchR * 1.3)) {
                 bodies.remove(intr); intruder = null; computeAccel()
             }
             return
         }
         // Victims: whichever it hit plus that body's nearest partner.
         var partner: Body? = null; var pd = Double.MAX_VALUE
-        for (o in bodies) if (o !== hit && !o.intruder) {
+        for (o in bodies) if (o !== hit && o.core) {
             val d = hypot(o.x - hit.x, o.y - hit.y)
             if (d < pd) { pd = d; partner = o }
         }
